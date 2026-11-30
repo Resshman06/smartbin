@@ -1,9 +1,8 @@
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import Navbar from "./components/Navbar";
 import Dashboard from "./pages/Dashboard";
+import BinManagement from "./pages/BinManagement";
 
-// Testing For Navigation
-function BinManagement() { return <h1>Bin Management</h1>; }
 function AlertsCollection() { return <h1>Alerts & Collection</h1>; }
 function SystemSettings() { return <h1>System Settings</h1>; }
 function Account() { return <h1>Account</h1>; }
