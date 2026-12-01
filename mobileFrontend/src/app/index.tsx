@@ -1,50 +1,157 @@
-import { View, Text, FlatList, StyleSheet } from 'react-native';
-
-const bins = [
-  { id: '1', name: 'Block A - Bin 1', fill: 85 },
-  { id: '2', name: 'Block A - Bin 2', fill: 40 },
-  { id: '3', name: 'Block B - Bin 1', fill: 92 },
-  { id: '4', name: 'Block B - Bin 2', fill: 15 },
-];
-
-function getColor(fill: number) {
-  if (fill >= 80) return '#e53935'; // 红：快满了
-  if (fill >= 50) return '#fb8c00'; // 橙：一半以上
-  return '#43a047'; // 绿：还很空
-}
+import { View, Text, FlatList, Pressable, StyleSheet } from 'react-native';
+import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme } from '../theme';
+import { mockBins, getLevel, LEVEL_LABEL, type Bin } from '../data/bins';
 
 export default function Index() {
+  const { mode, colors, toggleTheme } = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+
+  const bins = [...mockBins].sort((a, b) => b.fill - a.fill);
+  const needPickup = bins.filter((b) => getLevel(b.fill) === 'full').length;
+
+  const renderBin = ({ item }: { item: Bin }) => {
+    const level = getLevel(item.fill);
+    const status = colors.status[level];
+
+    return (
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: colors.card, borderColor: colors.border },
+        ]}
+      >
+        <View style={styles.row}>
+          <Text style={[styles.binName, { color: colors.text }]}>{item.name}</Text>
+          <Text style={[styles.percent, { color: status.main }]}>{item.fill}%</Text>
+        </View>
+
+        <View style={[styles.track, { backgroundColor: colors.track }]}>
+          <View
+            style={[
+              styles.bar,
+              { width: `${item.fill}%`, backgroundColor: status.main },
+            ]}
+          />
+        </View>
+
+        <View style={[styles.badge, { backgroundColor: status.labelBg }]}>
+          <Text style={[styles.badgeText, { color: status.labelText }]}>
+            {LEVEL_LABEL[level]}
+          </Text>
+        </View>
+      </View>
+    );
+  };
+
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Bin Status</Text>
+    <View style={[styles.screen, { backgroundColor: colors.background }]}>
+      <View
+        style={[
+          styles.header,
+          { backgroundColor: colors.header, paddingTop: insets.top + 12 },
+        ]}
+      >
+        <View style={styles.row}>
+          <View>
+            <Text style={[styles.headerSub, { color: colors.headerSubtext }]}>
+              Today's route
+            </Text>
+            <Text style={[styles.headerTitle, { color: colors.headerText }]}>
+              Bin status
+            </Text>
+          </View>
+
+          <Pressable
+            onPress={toggleTheme}
+            style={[styles.toggle, { borderColor: colors.headerSubtext }]}
+          >
+            <Text style={[styles.toggleText, { color: colors.headerText }]}>
+              {mode === 'dark' ? 'Light mode' : 'Dark mode'}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
       <FlatList
         data={bins}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <Text style={styles.name}>{item.name}</Text>
-            <Text style={[styles.fill, { color: getColor(item.fill) }]}>
-              {item.fill}%
-            </Text>
+        renderItem={renderBin}
+        contentContainerStyle={styles.list}
+        ListHeaderComponent={
+          <View style={styles.chips}>
+            <View style={[styles.chip, { backgroundColor: colors.chipBg }]}>
+              <Text style={[styles.chipLabel, { color: colors.textSecondary }]}>
+                Need pickup
+              </Text>
+              <Text style={[styles.chipValue, { color: colors.text }]}>
+                {needPickup}
+              </Text>
+            </View>
+            <View style={[styles.chip, { backgroundColor: colors.chipBg }]}>
+              <Text style={[styles.chipLabel, { color: colors.textSecondary }]}>
+                Total bins
+              </Text>
+              <Text style={[styles.chipValue, { color: colors.text }]}>
+                {bins.length}
+              </Text>
+            </View>
           </View>
-        )}
+        }
       />
+
+      <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+        <Pressable
+          onPress={() => router.push('/route')}
+          style={[styles.button, { backgroundColor: colors.primary }]}
+        >
+          <Text style={[styles.buttonText, { color: colors.onPrimary }]}>
+            Start route
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingTop: 60, paddingHorizontal: 16, backgroundColor: '#f5f5f5' },
-  title: { fontSize: 28, fontWeight: 'bold', marginBottom: 16 },
-  card: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 12,
-    marginBottom: 12,
+  screen: { flex: 1 },
+  header: { paddingHorizontal: 16, paddingBottom: 14 },
+  headerSub: { fontSize: 12 },
+  headerTitle: { fontSize: 24, fontWeight: '600' },
+  toggle: {
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
-  name: { fontSize: 16 },
-  fill: { fontSize: 20, fontWeight: 'bold' },
+  toggleText: { fontSize: 12 },
+  list: { padding: 16, paddingBottom: 8 },
+  chips: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  chip: { flex: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12 },
+  chipLabel: { fontSize: 12 },
+  chipValue: { fontSize: 22, fontWeight: '600' },
+  card: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 10,
+  },
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  binName: { fontSize: 16 },
+  percent: { fontSize: 20, fontWeight: '700' },
+  track: { height: 8, borderRadius: 4, marginTop: 10, marginBottom: 10 },
+  bar: { height: 8, borderRadius: 4 },
+  badge: {
+    alignSelf: 'flex-start',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  badgeText: { fontSize: 12 },
+  footer: { paddingHorizontal: 16, paddingTop: 8 },
+  button: { borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
+  buttonText: { fontSize: 16, fontWeight: '600' },
 });
