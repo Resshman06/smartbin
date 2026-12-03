@@ -1,173 +1,266 @@
-import { View, Text, FlatList, Pressable, StyleSheet } from 'react-native';
+import { useState } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  Pressable,
+  StyleSheet,
+  ScrollView,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme';
-import { mockBins, getLevel, LEVEL_LABEL, type Bin } from '../data/bins';
 
 export default function Index() {
   const { mode, colors, toggleTheme } = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const bins = [...mockBins].sort((a, b) => b.fill - a.fill);
-  const needPickup = bins.filter((b) => getLevel(b.fill) === 'full').length;
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [focusedField, setFocusedField] = useState<'email' | 'password' | null>(null);
+  const [error, setError] = useState('');
 
-  const renderBin = ({ item }: { item: Bin }) => {
-    const level = getLevel(item.fill);
-    const status = colors.status[level];
+  const handleLogin = () => {
+    setError('');
 
-    return (
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: colors.card, borderColor: colors.border },
-        ]}
-      >
-        <View style={styles.row}>
-          <Text style={[styles.binName, { color: colors.text }]}>{item.name}</Text>
-          <Text style={[styles.percent, { color: status.main }]}>{item.fill}%</Text>
-        </View>
+    if (!email.trim() || !password) {
+      setError('Please enter both email and password.');
+      return;
+    }
+    if (!email.includes('@')) {
+      setError('Please enter a valid email address.');
+      return;
+    }
 
-        <View style={[styles.track, { backgroundColor: colors.track }]}>
-          <View
-            style={[
-              styles.bar,
-              { width: `${item.fill}%`, backgroundColor: status.main },
-            ]}
-          />
-        </View>
-
-        <View style={[styles.badge, { backgroundColor: status.labelBg }]}>
-          <Text style={[styles.badgeText, { color: status.labelText }]}>
-            {LEVEL_LABEL[level]}
-          </Text>
-        </View>
-      </View>
-    );
+    router.replace('/dashboard');
   };
 
   return (
-    <View style={[styles.screen, { backgroundColor: colors.background }]}>
+    <KeyboardAvoidingView
+      style={[styles.screen, { backgroundColor: colors.background }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
+      {/* Header */}
       <View
         style={[
           styles.header,
-          { backgroundColor: colors.header, paddingTop: insets.top + 12 },
+          { backgroundColor: colors.header, paddingTop: insets.top + 14 },
         ]}
       >
-        <View style={styles.row}>
+        <View style={styles.headerRow}>
           <View>
-            <Text style={[styles.headerSub, { color: colors.headerSubtext }]}>
-              Today's route
-            </Text>
+            <View style={[styles.portalBadge, { borderColor: colors.headerSubtext }]}>
+              <Text style={[styles.portalBadgeText, { color: colors.headerSubtext }]}>
+                SMARTBIN DRIVER
+              </Text>
+            </View>
             <Text style={[styles.headerTitle, { color: colors.headerText }]}>
-              Bin status
+              Welcome Back
             </Text>
           </View>
 
-          <View style={styles.headerActions}>
-            <Pressable
-              onPress={() => router.push('/login')}
-              style={[styles.toggle, { borderColor: colors.headerSubtext }]}
-            >
-              <Text style={[styles.toggleText, { color: colors.headerText }]}>
-                Log in
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={toggleTheme}
-              style={[styles.toggle, { borderColor: colors.headerSubtext }]}
-            >
-              <Text style={[styles.toggleText, { color: colors.headerText }]}>
-                {mode === 'dark' ? 'Light mode' : 'Dark mode'}
-              </Text>
-            </Pressable>
-          </View>
+          <Pressable
+            onPress={toggleTheme}
+            style={({ pressed }) => [
+              styles.themeBtn,
+              { borderColor: colors.headerSubtext, opacity: pressed ? 0.7 : 1 },
+            ]}
+          >
+            <Text style={[styles.themeBtnText, { color: colors.headerText }]}>
+              {mode === 'dark' ? 'Light mode' : 'Dark mode'}
+            </Text>
+          </Pressable>
         </View>
       </View>
 
-      <FlatList
-        data={bins}
-        keyExtractor={(item) => item.id}
-        renderItem={renderBin}
-        contentContainerStyle={styles.list}
-        ListHeaderComponent={
-          <View style={styles.chips}>
-            <View style={[styles.chip, { backgroundColor: colors.chipBg }]}>
-              <Text style={[styles.chipLabel, { color: colors.textSecondary }]}>
-                Need pickup
-              </Text>
-              <Text style={[styles.chipValue, { color: colors.text }]}>
-                {needPickup}
+      <ScrollView
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 24 }]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Main Form Card */}
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+        >
+          <Text style={[styles.cardHeading, { color: colors.text }]}>
+            Sign in to your account
+          </Text>
+          <Text style={[styles.cardSubtext, { color: colors.textSecondary }]}>
+            Enter your driver credentials to access today's collection route.
+          </Text>
+
+          {error ? (
+            <View
+              style={[
+                styles.errorBox,
+                {
+                  backgroundColor: colors.status.full.labelBg,
+                  borderColor: colors.status.full.main,
+                },
+              ]}
+            >
+              <Text style={[styles.errorText, { color: colors.status.full.labelText }]}>
+                {error}
               </Text>
             </View>
-            <View style={[styles.chip, { backgroundColor: colors.chipBg }]}>
-              <Text style={[styles.chipLabel, { color: colors.textSecondary }]}>
-                Total bins
-              </Text>
-              <Text style={[styles.chipValue, { color: colors.text }]}>
-                {bins.length}
-              </Text>
+          ) : null}
+
+          <View style={styles.fieldGroup}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Email Address</Text>
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              onFocus={() => setFocusedField('email')}
+              onBlur={() => setFocusedField(null)}
+              placeholder="driver@smartbin.com"
+              placeholderTextColor={colors.textSecondary}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.background,
+                  borderColor: focusedField === 'email' ? colors.primary : colors.border,
+                  color: colors.text,
+                },
+              ]}
+            />
+          </View>
+
+          <View style={styles.fieldGroup}>
+            <Text style={[styles.label, { color: colors.textSecondary }]}>Password</Text>
+            <View
+              style={[
+                styles.passwordWrapper,
+                {
+                  backgroundColor: colors.background,
+                  borderColor: focusedField === 'password' ? colors.primary : colors.border,
+                },
+              ]}
+            >
+              <TextInput
+                value={password}
+                onChangeText={setPassword}
+                onFocus={() => setFocusedField('password')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="Enter your password"
+                placeholderTextColor={colors.textSecondary}
+                secureTextEntry={!showPassword}
+                style={[styles.passwordInput, { color: colors.text }]}
+              />
+              <Pressable
+                onPress={() => setShowPassword((prev) => !prev)}
+                hitSlop={8}
+                style={styles.showToggle}
+              >
+                <Text style={[styles.showToggleText, { color: colors.primary }]}>
+                  {showPassword ? 'Hide' : 'Show'}
+                </Text>
+              </Pressable>
             </View>
           </View>
-        }
-      />
 
-      <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
+          <Pressable
+            onPress={handleLogin}
+            style={({ pressed }) => [
+              styles.button,
+              { backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 },
+            ]}
+          >
+            <Text style={[styles.buttonText, { color: colors.onPrimary }]}>Log In</Text>
+          </Pressable>
+        </View>
+
+        {/* Footer Switch */}
         <Pressable
-          onPress={() => router.push('/route')}
-          style={[styles.button, { backgroundColor: colors.primary }]}
+          onPress={() => router.push('/signup')}
+          style={({ pressed }) => [styles.linkRow, { opacity: pressed ? 0.7 : 1 }]}
         >
-          <Text style={[styles.buttonText, { color: colors.onPrimary }]}>
-            Start route
+          <Text style={[styles.linkText, { color: colors.textSecondary }]}>
+            Don't have an account?{' '}
+            <Text style={{ color: colors.primary, fontWeight: '700' }}>Sign up</Text>
           </Text>
         </Pressable>
-      </View>
-    </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  header: { paddingHorizontal: 16, paddingBottom: 14 },
-  headerSub: { fontSize: 12 },
-  headerTitle: { fontSize: 24, fontWeight: '600' },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  toggle: {
+  header: { paddingHorizontal: 18, paddingBottom: 18 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  portalBadge: {
+    alignSelf: 'flex-start',
     borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    marginBottom: 6,
+  },
+  portalBadgeText: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
+  headerTitle: { fontSize: 26, fontWeight: '700' },
+  themeBtn: {
+    borderWidth: 1,
+    borderRadius: 18,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
-  toggleText: { fontSize: 12 },
-  list: { padding: 16, paddingBottom: 8 },
-  chips: { flexDirection: 'row', gap: 10, marginBottom: 12 },
-  chip: { flex: 1, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12 },
-  chipLabel: { fontSize: 12 },
-  chipValue: { fontSize: 22, fontWeight: '600' },
+  themeBtnText: { fontSize: 12, fontWeight: '500' },
+  scrollContent: { padding: 16, paddingTop: 20 },
   card: {
     borderWidth: 1,
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 10,
+    borderRadius: 18,
+    padding: 18,
+    gap: 14,
   },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  binName: { fontSize: 16 },
-  percent: { fontSize: 20, fontWeight: '700' },
-  track: { height: 8, borderRadius: 4, marginTop: 10, marginBottom: 10 },
-  bar: { height: 8, borderRadius: 4 },
-  badge: {
-    alignSelf: 'flex-start',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
+  cardHeading: { fontSize: 18, fontWeight: '700' },
+  cardSubtext: { fontSize: 13, lineHeight: 18, marginTop: -8, marginBottom: 4 },
+  fieldGroup: { gap: 6 },
+  label: { fontSize: 13, fontWeight: '600' },
+  input: {
+    borderWidth: 1.5,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 15,
   },
-  badgeText: { fontSize: 12 },
-  footer: { paddingHorizontal: 16, paddingTop: 8 },
-  button: { borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
-  buttonText: { fontSize: 16, fontWeight: '600' },
+  passwordWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderRadius: 12,
+    paddingLeft: 14,
+    paddingRight: 12,
+  },
+  passwordInput: {
+    flex: 1,
+    paddingVertical: 12,
+    fontSize: 15,
+  },
+  showToggle: { paddingLeft: 10, paddingVertical: 6 },
+  showToggleText: { fontSize: 13, fontWeight: '600' },
+  errorBox: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  errorText: { fontSize: 13, fontWeight: '500' },
+  button: {
+    borderRadius: 12,
+    paddingVertical: 15,
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  buttonText: { fontSize: 16, fontWeight: '700' },
+  linkRow: { alignItems: 'center', paddingVertical: 18 },
+  linkText: { fontSize: 14 },
 });
