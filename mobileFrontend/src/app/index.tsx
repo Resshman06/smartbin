@@ -64,14 +64,25 @@ export default function Index() {
             </Text>
           </View>
 
-          <Pressable
-            onPress={toggleTheme}
-            style={[styles.toggle, { borderColor: colors.headerSubtext }]}
-          >
-            <Text style={[styles.toggleText, { color: colors.headerText }]}>
-              {mode === 'dark' ? 'Light mode' : 'Dark mode'}
-            </Text>
-          </Pressable>
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={() => router.push('/login')}
+              style={[styles.toggle, { borderColor: colors.headerSubtext }]}
+            >
+              <Text style={[styles.toggleText, { color: colors.headerText }]}>
+                Log in
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={toggleTheme}
+              style={[styles.toggle, { borderColor: colors.headerSubtext }]}
+            >
+              <Text style={[styles.toggleText, { color: colors.headerText }]}>
+                {mode === 'dark' ? 'Light mode' : 'Dark mode'}
+              </Text>
+            </Pressable>
+          </View>
         </View>
       </View>
 
@@ -121,6 +132,11 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: 16, paddingBottom: 14 },
   headerSub: { fontSize: 12 },
   headerTitle: { fontSize: 24, fontWeight: '600' },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   toggle: {
     borderWidth: 1,
     borderRadius: 16,
