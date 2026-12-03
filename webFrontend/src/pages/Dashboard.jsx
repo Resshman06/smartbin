@@ -1,7 +1,6 @@
-
 import { useEffect, useState } from "react";
 import "./Dashboard.css";
-import BinManagement from "./BinManagement";
+import { mockBins, mockAlerts, mockCollections } from "../data/dashboardData";
 
 const API_BASE_URL = "http://localhost/smartbin/backendStuff/public";
 
@@ -20,35 +19,54 @@ function Dashboard() {
     const fetchDashboardData = async () => {
       try {
         setLoading(true);
-        setError("");
+        setError("");      
+        const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
-        const [summaryResponse, binsResponse, alertsResponse] =
-          await Promise.all([
+        if (USE_MOCK) {
+          // Use mock data
+          const mockSummary = {
+            total_bins: mockBins.length,
+            needs_collection: mockBins.filter((bin) => bin.status === "needs_collection").length,
+            faulty: mockBins.filter((bin) => bin.status === "fault").length,
+            avg_fill: (mockBins.reduce((total, bin) => total + bin.fill_percent, 0) / mockBins.length).toFixed(1)
+          };
+     
+          setSummary(mockSummary);      
+          setBins(mockBins);      
+          setAlerts(mockAlerts);     
+          setCollections(mockCollections);    
+        } else {    
+          // Use backend API
+          const [
+            summaryResponse, binsResponse, alertsResponse
+          ] = await Promise.all([
             fetch(`${API_BASE_URL}/api/v1/summary`),
             fetch(`${API_BASE_URL}/api/v1/bins`),
             fetch(`${API_BASE_URL}/api/v1/alerts?resolved=0`)
           ]);
-
-        if (!summaryResponse.ok ||!binsResponse.ok ||!alertsResponse.ok) {
-          throw new Error("Unable to retrieve dashboard data.");
+        
+          if (!summaryResponse.ok || !binsResponse.ok || !alertsResponse.ok      ) {
+            throw new Error("Unable to retrieve dashboard data.");
+          }
+        
+          const summaryData = await summaryResponse.json();      
+          const binsData = await binsResponse.json();       
+          const alertsData = await alertsResponse.json();
+        
+          setSummary(summaryData);      
+          setBins(Array.isArray(binsData) ? binsData : binsData.bins || []);       
+          setAlerts(Array.isArray(alertsData) ? alertsData : alertsData.alerts || []);
+        
+          // Collection history API is not available yet        
+          setCollections([]);      
         }
-
-        const summaryData = await summaryResponse.json();
-        const binsData = await binsResponse.json();
-        const alertsData = await alertsResponse.json();
-
-        setSummary(summaryData);
-        setBins(Array.isArray(binsData) ? binsData : binsData.bins || []);
-        setAlerts(Array.isArray(alertsData) ? alertsData : alertsData.alerts || []);
       } catch (err) {
-        console.error("Dashboard API Error:", err);
+        console.error("Dashboard Error:", err);
         setError(err.message);
       } finally {
         setLoading(false);
       }
     };
-
-    // Execute the function
     fetchDashboardData();
   }, []);
 
@@ -120,10 +138,6 @@ function Dashboard() {
       return `${statusColors[item.name]} ${start}% ${currentPercentage}%`;
     })
     .join(", ");
-
-  // Recent Collection Activities
-  // No sample records because the backend does not have
-  // a GET collection-history endpoint yet.
 
   return (
     <div className="dashboard-page">
@@ -219,9 +233,9 @@ function Dashboard() {
                       <i className={`fa-solid ${isLowBattery ? "fa-battery-quarter" : "fa-trash-can" }`}></i>
                     </div>
                     <div className="alert-info">
-                      <h4>{alert.type}</h4>
+                      <h4>{alert.type === "overflow_risk"? "Overflow Risk": alert.type === "low_battery"? "Low Battery": alert.type}</h4>
                       <div className="alert-reading">
-                        <span>{alert.bin_id} · {alert.reading_value}</span>
+                        <span>{alert.message}</span>
                         {!isLowBattery && (
                           <div className="alert-progress">
                             <div className="alert-progress-fill" style={{width: alert.reading_value}}></div>
@@ -268,9 +282,9 @@ function Dashboard() {
                 collections.map((collection, index) => (
                   <tr key={collection.id ?? index}>
                     <td className="bin-id">{collection.bin_id}</td>
-                    <td>{collection.location}</td>
-                    <td>{collection.driver}</td>
-                    <td>{collection.time}</td>
+                    <td>{bins.find((bin) => bin.id === collection.bin_id)?.block_name}</td>
+                    <td>{collection.driver_name}</td>                   
+                    <td>{collection.collected_at}</td>
                     <td>
                       <span className="collection-status">
                         <i className="fa-solid fa-circle-check"></i>Completed

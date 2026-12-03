@@ -67,12 +67,6 @@
   cursor: pointer;
 }
 
-.summary-card:hover {
-  transform: translateY(-5px);
-  border-color: #22D3EE;
-  box-shadow: 0 8px 20px rgba(34, 211, 238, 0.12);
-}
-
 .summary-icon {
   width: 48px;
   height: 48px;
@@ -83,10 +77,6 @@
   border-radius: 12px;
   font-size: 20px;
   transition: transform 0.3s ease;
-}
-
-.summary-card:hover .summary-icon {
-  transform: scale(1.1);
 }
 
 .summary-icon.cyan {

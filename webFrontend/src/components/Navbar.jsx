@@ -17,7 +17,6 @@ function Navbar() {
         <NavLink to="/" end>Dashboard</NavLink>
         <NavLink to="/bins">Bin Management</NavLink>
         <NavLink to="/alerts">Alerts & Collection</NavLink>
-        <NavLink to="/settings">System Settings</NavLink>
       </nav>
 
       {/* Account */}
