@@ -1,22 +1,115 @@
 import { useEffect, useMemo, useState } from "react";
+import { mockAlerts, mockBins, mockCollections, mockReadings } from "../data/dashboardData";
 import "./AlertsCollection.css";
 
 const API_BASE_URL = "http://localhost/smartbin/backendStuff/public";
 
-// Fixed block positions on the custom SVG campus/apartment map (viewBox: 920 x 520)
-const BLOCK_COORDS = {
-  Depot: { x: 460, y: 270, label: "Central Depot", area: "Main Gate" },
-  "Block A": { x: 200, y: 120, label: "Block A", area: "North Wing" },
-  "Block B": { x: 420, y: 105, label: "Block B", area: "North Central" },
-  "Block C": { x: 685, y: 130, label: "Block C", area: "Northeast Court" },
-  "Block D": { x: 175, y: 315, label: "Block D", area: "West Residences" },
-  "Block E": { x: 310, y: 420, label: "Block E", area: "South West" },
-  "Block F": { x: 625, y: 410, label: "Block F", area: "South East" },
-  "Block G": { x: 760, y: 275, label: "Block G", area: "East Plaza" }
+// Real coordinates from dashboardData.js / .env.example
+const DEPOT_COORD = { lat: 3.0738, lng: 101.6065, label: "Central Depot" };
+
+const BLOCK_LAT_LNG = {
+  "Block A": { lat: 3.0738, lng: 101.6065 },
+  "Block B": { lat: 3.0745, lng: 101.6072 },
+  "Block C": { lat: 3.0752, lng: 101.6058 },
+  "Block D": { lat: 3.0729, lng: 101.6080 },
+  "Block E": { lat: 3.0760, lng: 101.6075 },
+  "Block F": { lat: 3.0718, lng: 101.6050 },
+  "Block G": { lat: 3.0770, lng: 101.6060 },
+  "Block H": { lat: 3.0708, lng: 101.6070 },
+  "Block I": { lat: 3.0755, lng: 101.6090 },
+  "Block J": { lat: 3.0720, lng: 101.6095 }
 };
 
+// Map bounding box encompassing Depot + all 10 blocks (Block A - Block J)
+const MAP_BOUNDS = {
+  minLat: 3.0698,
+  maxLat: 3.0780,
+  minLng: 101.6040,
+  maxLng: 101.6105
+};
+
+function latLngToPercent(lat, lng) {
+  const x = ((lng - MAP_BOUNDS.minLng) / (MAP_BOUNDS.maxLng - MAP_BOUNDS.minLng)) * 100;
+  const y = ((MAP_BOUNDS.maxLat - lat) / (MAP_BOUNDS.maxLat - MAP_BOUNDS.minLat)) * 100;
+  return {
+    left: `${Math.min(94, Math.max(6, x))}%`,
+    top: `${Math.min(92, Math.max(8, y))}%`
+  };
+}
+
+// Haversine helper matching backend RouteService::haversine()
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// Nearest-neighbor route builder matching backend RouteService::build()
+function buildRouteFromBins(binList) {
+  const pending = binList.filter((b) => b.status === "needs_collection");
+  const grouped = {};
+
+  pending.forEach((b) => {
+    const blockName = b.block_name || b.block || b.location || "Block A";
+    const fallbackCoord = BLOCK_LAT_LNG[blockName] || DEPOT_COORD;
+    if (!grouped[blockName]) {
+      grouped[blockName] = {
+        block: blockName,
+        latitude: Number(b.latitude ?? fallbackCoord.lat),
+        longitude: Number(b.longitude ?? fallbackCoord.lng),
+        bins: []
+      };
+    }
+    grouped[blockName].bins.push(b);
+  });
+
+  const unvisited = Object.values(grouped);
+  const orderedStops = [];
+  let curLat = DEPOT_COORD.lat;
+  let curLng = DEPOT_COORD.lng;
+  let totalDistance = 0;
+
+  while (unvisited.length > 0) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+
+    unvisited.forEach((candidate, idx) => {
+      const dist = haversineKm(curLat, curLng, candidate.latitude, candidate.longitude);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+    });
+
+    const [nextStop] = unvisited.splice(bestIdx, 1);
+    totalDistance += bestDist;
+    curLat = nextStop.latitude;
+    curLng = nextStop.longitude;
+
+    orderedStops.push({
+      stop_number: orderedStops.length + 1,
+      block: nextStop.block,
+      bins: nextStop.bins,
+      distance_km: Number(bestDist.toFixed(2))
+    });
+  }
+
+  return {
+    total_distance_km: Number(totalDistance.toFixed(2)),
+    total_stops: orderedStops.length,
+    stops: orderedStops
+  };
+}
+
 function AlertsCollection() {
-  // Backend Data
+  const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
+
+  // Data State
   const [bins, setBins] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [routeData, setRouteData] = useState(null);
@@ -27,26 +120,70 @@ function AlertsCollection() {
   const [error, setError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
 
-  // Map & Filter State
-  const [mapFilter, setMapFilter] = useState("all"); // all | overflow | low_battery
+  // Bin Directory Search & Filters (Moved from BinManagement.jsx)
+  const [searchTerm, setSearchTerm] = useState("");
   const [selectedBlock, setSelectedBlock] = useState("all");
-  const [focusedBlock, setFocusedBlock] = useState(null);
+  const [selectedStatus, setSelectedStatus] = useState("all");
+
+  // Bin Details & Location History Modal State
+  const [selectedBinDetail, setSelectedBinDetail] = useState(null);
+  const [detailReadings, setDetailReadings] = useState([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // Live Collector Tracking View Mode ("map" | "list")
+  const [collectorViewMode, setCollectorViewMode] = useState("map");
+  const [highlightedWorkerId, setHighlightedWorkerId] = useState(null);
 
   // Route Assignment State (F3)
   const [assignDriverName, setAssignDriverName] = useState("");
   const [routeAssignedTo, setRouteAssignedTo] = useState("");
 
-  // Collection Confirmation Form State (Spec #5)
+  // Collection Confirmation Form State
   const [confirmBinId, setConfirmBinId] = useState("");
   const [driverName, setDriverName] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // Fetch Alerts, Bins, and Route Data (Matches Dashboard.jsx & BinManagement.jsx)
-  const fetchAlertsAndCollectionData = async () => {
+  const loadData = async () => {
     try {
       setLoading(true);
       setError("");
 
+      if (USE_MOCK) {
+        setBins(mockBins);
+        setAlerts(mockAlerts);
+        setRouteData(buildRouteFromBins(mockBins));
+        setHistory(mockCollections);
+
+        const initialRoute = buildRouteFromBins(mockBins);
+        const firstStop = initialRoute.stops[0]?.block || "Block A";
+        setWorkers([
+          {
+            id: "COL-01",
+            name: mockCollections[0]?.driver_name || "John",
+            assignedRoute: `Optimized (${initialRoute.total_stops} stops)`,
+            currentBlock: "Block A",
+            nextStop: firstStop,
+            lat: BLOCK_LAT_LNG["Block A"].lat,
+            lng: BLOCK_LAT_LNG["Block A"].lng,
+            progress: 40,
+            color: "#22D3EE"
+          },
+          {
+            id: "COL-02",
+            name: mockCollections[1]?.driver_name || "David",
+            assignedRoute: "South Loop Patrol",
+            currentBlock: "Block F",
+            nextStop: "Block H",
+            lat: BLOCK_LAT_LNG["Block F"].lat,
+            lng: BLOCK_LAT_LNG["Block F"].lng,
+            progress: 70,
+            color: "#FFA94D"
+          }
+        ]);
+        return;
+      }
+
+      // Live Backend Mode
       const [alertsResponse, binsResponse, routeResponse] = await Promise.all([
         fetch(`${API_BASE_URL}/api/v1/alerts?resolved=0`),
         fetch(`${API_BASE_URL}/api/v1/bins`),
@@ -86,11 +223,9 @@ function AlertsCollection() {
         ? binsResult
         : binsResult.bins || [];
 
-      const normalizedRoute = routeResult.data || routeResult;
-
       setAlerts(alertList);
       setBins(binList);
-      setRouteData(normalizedRoute);
+      setRouteData(routeResult.data || routeResult);
     } catch (err) {
       console.error("Alerts & Collection API Error:", err);
       setError(err.message);
@@ -100,11 +235,104 @@ function AlertsCollection() {
   };
 
   useEffect(() => {
-    fetchAlertsAndCollectionData();
-  }, []);
+    loadData();
+  }, [USE_MOCK]);
 
-  // Derived Metrics for Summary Cards (Spec #1)
-  const openAlerts = useMemo(() => alerts.filter((a) => !a.resolved), [alerts]);
+  // Open Bin Details & History Modal (GET /api/v1/bins/{id} or mockReadings + history)
+  const handleOpenBinDetails = async (bin) => {
+    setSelectedBinDetail(bin);
+    setDetailReadings([]);
+
+    if (USE_MOCK) {
+      const readingsForBin = mockReadings.filter(
+        (r) => String(r.bin_id) === String(bin.id)
+      );
+      setDetailReadings(readingsForBin);
+      return;
+    }
+
+    try {
+      setDetailLoading(true);
+      const res = await fetch(`${API_BASE_URL}/api/v1/bins/${bin.id}`);
+      if (res.ok) {
+        const json = await res.json();
+        const detail = json.data || json;
+        setSelectedBinDetail((prev) => ({ ...prev, ...detail }));
+        setDetailReadings(detail.recent_readings || []);
+      }
+    } catch (err) {
+      console.error("Error loading bin details:", err);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  // Build Location & Relocation History for Selected Bin
+  const selectedBinLocationHistory = useMemo(() => {
+    if (!selectedBinDetail) return [];
+    const currentBlock =
+      selectedBinDetail.block_name ||
+      selectedBinDetail.block ||
+      selectedBinDetail.location ||
+      "Block A";
+    const lat = Number(
+      selectedBinDetail.latitude ?? BLOCK_LAT_LNG[currentBlock]?.lat ?? DEPOT_COORD.lat
+    ).toFixed(4);
+    const lng = Number(
+      selectedBinDetail.longitude ?? BLOCK_LAT_LNG[currentBlock]?.lng ?? DEPOT_COORD.lng
+    ).toFixed(4);
+
+    const entries = [
+      {
+        id: "loc-current",
+        event: "Active Deployment",
+        location: `${currentBlock} (${lat}, ${lng})`,
+        timestamp: selectedBinDetail.last_reading_at || "Current",
+        isCurrent: true
+      }
+    ];
+
+    if (Array.isArray(selectedBinDetail.location_history)) {
+      selectedBinDetail.location_history.forEach((item, idx) => {
+        entries.push({
+          id: `loc-hist-${idx}`,
+          event: item.event || "Relocated",
+          location: item.location || `${item.block_name} (${item.latitude}, ${item.longitude})`,
+          timestamp: item.changed_at || item.timestamp || "-",
+          isCurrent: false
+        });
+      });
+    } else {
+      entries.push({
+        id: "loc-commissioned",
+        event: "Initial Commissioning",
+        location: `Central Depot → ${currentBlock} (${lat}, ${lng})`,
+        timestamp: "2026-11-15 08:00:00",
+        isCurrent: false
+      });
+    }
+
+    return entries;
+  }, [selectedBinDetail]);
+
+  // Collection History for Selected Bin
+  const selectedBinCollections = useMemo(() => {
+    if (!selectedBinDetail) return [];
+    return history.filter(
+      (h) =>
+        String(h.bin_id) === String(selectedBinDetail.id) ||
+        (h.bin_code && h.bin_code === selectedBinDetail.bin_code)
+    );
+  }, [selectedBinDetail, history]);
+
+  // Helper: Check if an alert is unresolved
+  const isAlertOpen = (alert) => {
+    if (typeof alert.is_resolved === "boolean") return !alert.is_resolved;
+    return !alert.resolved;
+  };
+
+  // Derived Metrics for Summary Cards
+  const openAlerts = useMemo(() => alerts.filter(isAlertOpen), [alerts]);
 
   const overflowCount = useMemo(
     () =>
@@ -127,36 +355,71 @@ function AlertsCollection() {
     [bins]
   );
 
-  // Set default bin in confirmation dropdown once bins load
   useEffect(() => {
-    if (pendingBins.length > 0 && !confirmBinId) {
+    if (
+      pendingBins.length > 0 &&
+      !pendingBins.some((b) => String(b.id) === String(confirmBinId))
+    ) {
       setConfirmBinId(String(pendingBins[0].id));
     } else if (pendingBins.length === 0) {
       setConfirmBinId("");
     }
   }, [pendingBins, confirmBinId]);
 
-  // Group Bins Needing Collection by Block (Spec #3)
+  // Unique Blocks & Filtered Bins for the Embedded Bin Directory
+  const blocks = useMemo(() => {
+    return [
+      ...new Set(bins.map((bin) => bin.block_name || bin.block || bin.location).filter(Boolean))
+    ].sort();
+  }, [bins]);
+
+  const filteredBins = useMemo(() => {
+    return bins.filter((bin) => {
+      const binCode = String(bin.bin_code || bin.bin_id || "").toLowerCase();
+      const block = bin.block_name || bin.block || bin.location || "";
+      const status = bin.status || "";
+
+      const matchesSearch = binCode.includes(searchTerm.toLowerCase());
+      const matchesBlock = selectedBlock === "all" || block === selectedBlock;
+      const matchesStatus = selectedStatus === "all" || status === selectedStatus;
+      return matchesSearch && matchesBlock && matchesStatus;
+    });
+  }, [bins, searchTerm, selectedBlock, selectedStatus]);
+
+  const getStatusLabel = (status) => {
+    switch (status) {
+      case "ok":
+        return "OK";
+      case "needs_collection":
+        return "Needs Collection";
+      case "fault":
+        return "Fault";
+      default:
+        return status || "Unknown";
+    }
+  };
+
+  // Group Bins Needing Collection by Block
   const groupedCollectionList = useMemo(() => {
     const groups = {};
     pendingBins.forEach((bin) => {
-      const block = bin.block || bin.location || "Unassigned Block";
+      const block = bin.block_name || bin.block || bin.location || "Unassigned Block";
       if (!groups[block]) groups[block] = [];
       groups[block].push(bin);
     });
     return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
   }, [pendingBins]);
 
-  // Normalize Route Stops from GET /api/v1/route (Spec #4)
+  // Normalize Route Stops
   const routeStops = useMemo(() => {
     if (!routeData) return [];
     const rawStops = routeData.stops || routeData.route || [];
     return rawStops.map((stop, index) => {
       const blockName =
-        stop.block || stop.location || `Block ${String.fromCharCode(65 + index)}`;
+        stop.block || stop.block_name || stop.location || `Block ${String.fromCharCode(65 + index)}`;
       const stopBins =
         stop.bins ||
-        pendingBins.filter((b) => (b.block || b.location) === blockName);
+        pendingBins.filter((b) => (b.block_name || b.block || b.location) === blockName);
       return {
         stopNumber: stop.stop_number || index + 1,
         block: blockName,
@@ -175,94 +438,34 @@ function AlertsCollection() {
     return 0;
   }, [routeData]);
 
-  // Unique Blocks Available from Backend Bins
-  const availableBlocks = useMemo(() => {
-    return [
-      ...new Set(bins.map((b) => b.block || b.location).filter(Boolean))
-    ].sort();
+  // Unique Block Pins for the Live Collector Map (Encompassing all bins)
+  const allMapBlockPins = useMemo(() => {
+    const mapByBlock = {};
+    bins.forEach((b) => {
+      const blk = b.block_name || b.block || b.location;
+      if (!blk) return;
+      const fallback = BLOCK_LAT_LNG[blk] || DEPOT_COORD;
+      if (!mapByBlock[blk]) {
+        mapByBlock[blk] = {
+          block: blk,
+          lat: Number(b.latitude ?? fallback.lat),
+          lng: Number(b.longitude ?? fallback.lng),
+          bins: []
+        };
+      }
+      mapByBlock[blk].bins.push(b);
+    });
+    return Object.values(mapByBlock);
   }, [bins]);
 
-  // Map Block Summaries (Combines backend bins + alerts per block for SVG map)
-  const blockNodes = useMemo(() => {
-    return Object.entries(BLOCK_COORDS)
-      .filter(([name]) => name !== "Depot")
-      .map(([blockName, coords]) => {
-        const blockBins = bins.filter(
-          (b) => (b.block || b.location) === blockName
-        );
-        const blockAlerts = openAlerts.filter((a) => {
-          if (a.block) return a.block === blockName;
-          const matchedBin = bins.find(
-            (b) =>
-              String(b.id) === String(a.bin_id) ||
-              (b.bin_code && b.bin_code === a.bin_code)
-          );
-          return (
-            matchedBin && (matchedBin.block || matchedBin.location) === blockName
-          );
-        });
-
-        const hasOverflow =
-          blockBins.some((b) => b.status === "needs_collection") ||
-          blockAlerts.some((a) =>
-            String(a.type || a.alert_type || "").toLowerCase().includes("overflow")
-          );
-        const hasLowBattery =
-          blockBins.some((b) => Number(b.battery_percent ?? 100) < 15) ||
-          blockAlerts.some((a) =>
-            String(a.type || a.alert_type || "").toLowerCase().includes("battery")
-          );
-        const hasFault = blockBins.some((b) => b.status === "fault");
-
-        let state = "ok";
-        if (hasFault) state = "fault";
-        else if (hasOverflow) state = "overflow";
-        else if (hasLowBattery) state = "low_battery";
-
-        const maxFill = blockBins.length
-          ? Math.max(...blockBins.map((b) => Number(b.fill_percent || 0)))
-          : 0;
-
-        return {
-          name: blockName,
-          ...coords,
-          bins: blockBins,
-          alerts: blockAlerts,
-          state,
-          maxFill
-        };
-      });
-  }, [bins, openAlerts]);
-
-  // Filter Map Nodes
-  const visibleBlockNodes = useMemo(() => {
-    return blockNodes.filter((node) => {
-      if (selectedBlock !== "all" && node.name !== selectedBlock) return false;
-      if (mapFilter === "overflow") return node.state === "overflow";
-      if (mapFilter === "low_battery") return node.state === "low_battery";
-      return true;
-    });
-  }, [blockNodes, selectedBlock, mapFilter]);
-
-  // Build SVG Route Polyline Coordinates (Depot -> Stop 1 -> Stop 2 ...)
-  const routePolylinePoints = useMemo(() => {
-    if (routeStops.length === 0) return "";
-    const points = [BLOCK_COORDS.Depot];
-    routeStops.forEach((stop) => {
-      if (BLOCK_COORDS[stop.block]) {
-        points.push(BLOCK_COORDS[stop.block]);
-      }
-    });
-    return points.map((p) => `${p.x},${p.y}`).join(" ");
-  }, [routeStops]);
-
-  // Assign Route Handler (F3 - Frontend session state; backend has no POST /route/assign endpoint yet)
+  // Assign Route Handler (F3)
   const handleAssignRoute = (e) => {
     e.preventDefault();
     const trimmed = assignDriverName.trim();
     if (!trimmed || routeStops.length === 0) return;
 
     const firstStop = routeStops[0].block;
+    const firstCoord = BLOCK_LAT_LNG[firstStop] || DEPOT_COORD;
     setRouteAssignedTo(trimmed);
     setDriverName(trimmed);
 
@@ -276,8 +479,7 @@ function AlertsCollection() {
             ? {
                 ...w,
                 assignedRoute: `Optimized (${routeStops.length} stops)`,
-                nextStop: firstStop,
-                status: "on_route"
+                nextStop: firstStop
               }
             : w
         );
@@ -285,13 +487,14 @@ function AlertsCollection() {
       return [
         ...prev,
         {
-          id: `COL-${prev.length + 1}`,
+          id: `COL-0${prev.length + 1}`,
           name: trimmed,
           assignedRoute: `Optimized (${routeStops.length} stops)`,
           currentBlock: "Depot",
           nextStop: firstStop,
+          lat: DEPOT_COORD.lat,
+          lng: DEPOT_COORD.lng,
           progress: 0,
-          status: "on_route",
           color: "#22D3EE"
         }
       ];
@@ -302,7 +505,13 @@ function AlertsCollection() {
     );
   };
 
-  // Confirm Pickup Handler (Spec #5 - POST /api/v1/collections)
+  // View Live Location Action from Collector Card -> Switches to Map & Highlights Worker
+  const handleViewLiveLocation = (worker) => {
+    setHighlightedWorkerId(worker.id);
+    setCollectorViewMode("map");
+  };
+
+  // Confirm Pickup Handler
   const handleConfirmPickup = async (e) => {
     e.preventDefault();
     if (!confirmBinId || !driverName.trim()) return;
@@ -315,6 +524,63 @@ function AlertsCollection() {
     setStatusMessage("");
 
     try {
+      const binLabel =
+        targetBin.bin_code || targetBin.bin_id || `BIN-${targetBin.id}`;
+
+      if (USE_MOCK) {
+        const updatedBins = bins.map((b) =>
+          String(b.id) === String(targetBin.id)
+            ? { ...b, fill_percent: 0, status: "ok" }
+            : b
+        );
+        setBins(updatedBins);
+
+        setAlerts((prev) =>
+          prev.map((a) =>
+            (String(a.bin_id) === String(targetBin.id) ||
+              a.bin_code === targetBin.bin_code) &&
+            String(a.type || a.alert_type || "").toLowerCase().includes("overflow")
+              ? { ...a, is_resolved: true, resolved: 1 }
+              : a
+          )
+        );
+
+        setRouteData(buildRouteFromBins(updatedBins));
+
+        setHistory((prev) => [
+          {
+            id: Date.now(),
+            bin_id: targetBin.id,
+            bin_code: binLabel,
+            driver_name: driverName.trim(),
+            fill_before: targetBin.fill_percent ?? 0,
+            collected_at: new Date().toLocaleString()
+          },
+          ...prev
+        ]);
+
+        const targetBlock = targetBin.block_name || targetBin.block;
+        const targetCoord = BLOCK_LAT_LNG[targetBlock];
+        setWorkers((prev) =>
+          prev.map((w) =>
+            w.name.toLowerCase() === driverName.trim().toLowerCase()
+              ? {
+                  ...w,
+                  currentBlock: targetBlock || w.currentBlock,
+                  lat: targetCoord?.lat ?? w.lat,
+                  lng: targetCoord?.lng ?? w.lng,
+                  progress: Math.min(100, w.progress + 25)
+                }
+              : w
+          )
+        );
+
+        setStatusMessage(
+          `Pickup confirmed for ${binLabel} by ${driverName.trim()}. Overflow alert resolved.`
+        );
+        return;
+      }
+
       const response = await fetch(`${API_BASE_URL}/api/v1/collections`, {
         method: "POST",
         headers: {
@@ -336,13 +602,10 @@ function AlertsCollection() {
         throw new Error(result.error || "Unable to confirm collection.");
       }
 
-      const binLabel =
-        targetBin.bin_code || targetBin.bin_id || `BIN-${targetBin.id}`;
-
-      // Record confirmed collection in session history (backend has no GET collection-history endpoint yet)
       setHistory((prev) => [
         {
           id: result.data?.id ?? Date.now(),
+          bin_id: targetBin.id,
           bin_code: binLabel,
           driver_name: driverName.trim(),
           collected_at: new Date().toLocaleString()
@@ -350,9 +613,7 @@ function AlertsCollection() {
         ...prev
       ]);
 
-      // Refresh live backend state (bins, alerts, and route)
-      await fetchAlertsAndCollectionData();
-
+      await loadData();
       setStatusMessage(
         `Pickup confirmed for ${binLabel} by ${driverName.trim()}.`
       );
@@ -364,13 +625,32 @@ function AlertsCollection() {
     }
   };
 
-  // Helper to resolve bin display code for alerts
-  const getAlertBinLabel = (alert) => {
-    if (alert.bin_code) return alert.bin_code;
-    const found = bins.find((b) => String(b.id) === String(alert.bin_id));
+  // Helpers for Alerts & History
+  const resolveBinCode = (record) => {
+    if (record.bin_code) return record.bin_code;
+    const found = bins.find((b) => String(b.id) === String(record.bin_id));
     return found
       ? found.bin_code || found.bin_id || `BIN-${found.id}`
-      : `BIN-${alert.bin_id}`;
+      : `BIN-${record.bin_id}`;
+  };
+
+  const resolveAlertReading = (alert) => {
+    if (alert.reading_value) return alert.reading_value;
+    const matchedBin = bins.find(
+      (b) =>
+        String(b.id) === String(alert.bin_id) ||
+        (b.bin_code && b.bin_code === alert.bin_code)
+    );
+    const isBattery = String(alert.type || alert.alert_type || "")
+      .toLowerCase()
+      .includes("battery");
+    if (matchedBin) {
+      return isBattery
+        ? `${matchedBin.battery_percent}%`
+        : `${matchedBin.fill_percent}%`;
+    }
+    const percentMatch = String(alert.message || "").match(/(\d+%)/);
+    return percentMatch ? percentMatch[1] : "-";
   };
 
   const formatAlertType = (type) => {
@@ -392,14 +672,14 @@ function AlertsCollection() {
     {
       title: "Overflow Alerts",
       value: overflowCount,
-      description: "Bins at or above fill threshold",
+      description: "Bins at or above 80% fill",
       icon: "fa-trash-can-arrow-up",
       color: "red"
     },
     {
       title: "Low-Battery Alerts",
       value: lowBatteryCount,
-      description: "Sensors below battery limit",
+      description: "Sensors below 15% battery",
       icon: "fa-battery-quarter",
       color: "orange"
     },
@@ -412,6 +692,9 @@ function AlertsCollection() {
     }
   ];
 
+  // OpenStreetMap embed URL centered over all bins (Bandar Sunway area)
+  const osmEmbedUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${MAP_BOUNDS.minLng}%2C${MAP_BOUNDS.minLat}%2C${MAP_BOUNDS.maxLng}%2C${MAP_BOUNDS.maxLat}&layer=mapnik`;
+
   return (
     <div className="alerts-page">
       {/* Page Header */}
@@ -422,7 +705,7 @@ function AlertsCollection() {
           </div>
           <div>
             <h1>Alerts & Collection</h1>
-            <p>Monitor active bin alerts, collection routes, and pickup confirmations</p>
+            <p>Bin directory, live collector map tracking, and pickup confirmations</p>
           </div>
         </div>
 
@@ -482,460 +765,361 @@ function AlertsCollection() {
         ))}
       </section>
 
-      {/* Centerpiece: Status Map + Live Worker Tracking */}
+      {/* Centerpiece: Live Collector Map (Larger Left) + Bin Directory (Right) */}
       <section className="operations-split-grid">
-        {/* Left: Custom Interactive SVG Campus / Block Map */}
-        <div className="ops-panel map-panel">
-          <div className="ops-panel-header">
-            <div>
-              <h3>Collection & Alert Status Map</h3>
-              <p>Click any block to inspect bin status and active collection stops</p>
-            </div>
-
-            <div className="map-controls">
-              <div className="map-filter-pills">
-                <button
-                  type="button"
-                  className={mapFilter === "all" ? "active" : ""}
-                  onClick={() => setMapFilter("all")}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  className={mapFilter === "overflow" ? "active red" : ""}
-                  onClick={() => setMapFilter("overflow")}
-                >
-                  Overflow
-                </button>
-                <button
-                  type="button"
-                  className={mapFilter === "low_battery" ? "active orange" : ""}
-                  onClick={() => setMapFilter("low_battery")}
-                >
-                  Low Battery
-                </button>
-              </div>
-
-              <select
-                className="map-block-select"
-                value={selectedBlock}
-                onChange={(e) => setSelectedBlock(e.target.value)}
-              >
-                <option value="all">All Blocks</option>
-                {(availableBlocks.length > 0
-                  ? availableBlocks
-                  : Object.keys(BLOCK_COORDS).filter((k) => k !== "Depot")
-                ).map((blk) => (
-                  <option key={blk} value={blk}>
-                    {blk}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="svg-map-container">
-            {/* Floating Route Overview Overlay */}
-            <div className="map-overlay-card">
-              <h4>ROUTE OVERVIEW</h4>
-              <div className="overlay-legend-list">
-                <div className="overlay-legend-row">
-                  <span className="dot red"></span>
-                  <span>Overflow Alert</span>
-                  <strong>{overflowCount}</strong>
-                </div>
-                <div className="overlay-legend-row">
-                  <span className="dot orange"></span>
-                  <span>Low Battery</span>
-                  <strong>{lowBatteryCount}</strong>
-                </div>
-                <div className="overlay-legend-row">
-                  <span className="dot green"></span>
-                  <span>Normal / OK</span>
-                  <strong>{bins.filter((b) => b.status === "ok").length}</strong>
-                </div>
-                <div className="overlay-legend-row">
-                  <span className="dot cyan"></span>
-                  <span>Route Stops</span>
-                  <strong>{routeStops.length}</strong>
-                </div>
-              </div>
-              <div className="overlay-divider"></div>
-              <div className="overlay-metric">
-                <span>Total Distance</span>
-                <strong>{totalRouteDistance} km</strong>
-              </div>
-            </div>
-
-            {/* Interactive SVG Map */}
-            <svg
-              viewBox="0 0 920 520"
-              className="campus-svg-map"
-              role="img"
-              aria-label="SmartBin Campus Map"
-            >
-              <defs>
-                <pattern
-                  id="gridPattern"
-                  width="40"
-                  height="40"
-                  patternUnits="userSpaceOnUse"
-                >
-                  <path
-                    d="M 40 0 L 0 0 0 40"
-                    fill="none"
-                    stroke="#162B47"
-                    strokeWidth="1"
-                  />
-                </pattern>
-                <filter
-                  id="cyanGlow"
-                  x="-30%"
-                  y="-30%"
-                  width="160%"
-                  height="160%"
-                >
-                  <feGaussianBlur stdDeviation="4" result="blur" />
-                  <feMerge>
-                    <feMergeNode in="blur" />
-                    <feMergeNode in="SourceGraphic" />
-                  </feMerge>
-                </filter>
-              </defs>
-
-              {/* Map Grid Background */}
-              <rect width="920" height="520" fill="#0A1525" rx="12" />
-              <rect width="920" height="520" fill="url(#gridPattern)" rx="12" />
-
-              {/* Campus Road Network */}
-              <g
-                stroke="#1C3557"
-                strokeWidth="14"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                fill="none"
-              >
-                <path d="M 175 120 L 760 120" />
-                <path d="M 175 270 L 760 270" />
-                <path d="M 175 415 L 760 415" />
-                <path d="M 200 120 L 200 415" />
-                <path d="M 460 105 L 460 415" />
-                <path d="M 700 120 L 700 415" />
-              </g>
-              <g
-                stroke="#294A75"
-                strokeWidth="1.5"
-                strokeDasharray="6 6"
-                fill="none"
-              >
-                <path d="M 175 120 L 760 120" />
-                <path d="M 175 270 L 760 270" />
-                <path d="M 175 415 L 760 415" />
-                <path d="M 200 120 L 200 415" />
-                <path d="M 460 105 L 460 415" />
-                <path d="M 700 120 L 700 415" />
-              </g>
-
-              {/* Recommended Collection Route Path */}
-              {routePolylinePoints && (
-                <polyline
-                  points={routePolylinePoints}
-                  fill="none"
-                  stroke="#22D3EE"
-                  strokeWidth="4"
-                  strokeDasharray="10 6"
-                  filter="url(#cyanGlow)"
-                  className="animated-route-line"
-                />
-              )}
-
-              {/* Depot Node */}
-              <g
-                transform={`translate(${BLOCK_COORDS.Depot.x}, ${BLOCK_COORDS.Depot.y})`}
-              >
-                <circle
-                  r="24"
-                  fill="rgba(34, 211, 238, 0.16)"
-                  stroke="#22D3EE"
-                  strokeWidth="2"
-                />
-                <circle r="15" fill="#22D3EE" />
-                <text
-                  y="5"
-                  textAnchor="middle"
-                  fill="#04222B"
-                  fontSize="12"
-                  fontWeight="700"
-                >
-                  HQ
-                </text>
-                <rect
-                  x="-46"
-                  y="24"
-                  width="92"
-                  height="22"
-                  rx="6"
-                  fill="#0E2238"
-                  stroke="#24406B"
-                />
-                <text
-                  y="38"
-                  textAnchor="middle"
-                  fill="#E6F1FF"
-                  fontSize="11"
-                  fontWeight="600"
-                >
-                  Central Depot
-                </text>
-              </g>
-
-              {/* Apartment Block Nodes */}
-              {visibleBlockNodes.map((node) => {
-                const stopInfo = routeStops.find((s) => s.block === node.name);
-                const stateColor =
-                  node.state === "overflow"
-                    ? "#FF6B6B"
-                    : node.state === "low_battery"
-                    ? "#FFA94D"
-                    : node.state === "fault"
-                    ? "#FF6B6B"
-                    : "#51CF66";
-
-                const isSelected = focusedBlock === node.name;
-
-                return (
-                  <g
-                    key={node.name}
-                    transform={`translate(${node.x}, ${node.y})`}
-                    className="map-block-node"
-                    onClick={() =>
-                      setFocusedBlock(isSelected ? null : node.name)
-                    }
-                    style={{ cursor: "pointer" }}
-                  >
-                    {(node.state === "overflow" ||
-                      node.state === "low_battery") && (
-                      <circle
-                        r="28"
-                        fill="none"
-                        stroke={stateColor}
-                        strokeWidth="2"
-                        opacity="0.45"
-                      />
-                    )}
-
-                    <circle
-                      r="20"
-                      fill="#172A45"
-                      stroke={isSelected ? "#22D3EE" : stateColor}
-                      strokeWidth={isSelected ? "3.5" : "2.5"}
-                    />
-                    <circle r="8" fill={stateColor} />
-
-                    {stopInfo && (
-                      <g transform="translate(16, -16)">
-                        <circle
-                          r="11"
-                          fill="#22D3EE"
-                          stroke="#0B1626"
-                          strokeWidth="2"
-                        />
-                        <text
-                          y="4"
-                          textAnchor="middle"
-                          fill="#04222B"
-                          fontSize="11"
-                          fontWeight="800"
-                        >
-                          {stopInfo.stopNumber}
-                        </text>
-                      </g>
-                    )}
-
-                    <g transform="translate(0, 26)">
-                      <rect
-                        x="-52"
-                        y="0"
-                        width="104"
-                        height="34"
-                        rx="7"
-                        fill="#0E2238"
-                        stroke="#24406B"
-                      />
-                      <text
-                        y="14"
-                        textAnchor="middle"
-                        fill="#E6F1FF"
-                        fontSize="11"
-                        fontWeight="700"
-                      >
-                        {node.name}
-                      </text>
-                      <text
-                        y="27"
-                        textAnchor="middle"
-                        fill="#8FA9C7"
-                        fontSize="10"
-                      >
-                        {node.bins.length} bins · Max {node.maxFill}%
-                      </text>
-                    </g>
-                  </g>
-                );
-              })}
-
-              {/* Assigned Collector Marker on Map */}
-              {workers
-                .filter((w) => BLOCK_COORDS[w.currentBlock])
-                .map((worker, idx) => {
-                  const base = BLOCK_COORDS[worker.currentBlock];
-                  const offsetX = idx === 0 ? -34 : 34;
-                  const offsetY = -26;
-                  return (
-                    <g
-                      key={worker.id}
-                      transform={`translate(${base.x + offsetX}, ${base.y + offsetY})`}
-                    >
-                      <rect
-                        x="-26"
-                        y="-12"
-                        width="52"
-                        height="22"
-                        rx="11"
-                        fill={worker.color}
-                        stroke="#0B1626"
-                        strokeWidth="2"
-                      />
-                      <text
-                        y="3"
-                        textAnchor="middle"
-                        fill="#04222B"
-                        fontSize="10"
-                        fontWeight="800"
-                      >
-                        {worker.id}
-                      </text>
-                    </g>
-                  );
-                })}
-            </svg>
-
-            {/* Clicked Block Quick Inspector Drawer */}
-            {focusedBlock && (
-              <div className="map-inspector-bar">
-                <div>
-                  <strong>{focusedBlock}</strong> —{" "}
-                  <span>
-                    {blockNodes.find((n) => n.name === focusedBlock)?.area}
-                  </span>
-                </div>
-                <div className="inspector-bins">
-                  {blockNodes.find((n) => n.name === focusedBlock)?.bins.length >
-                  0 ? (
-                    blockNodes
-                      .find((n) => n.name === focusedBlock)
-                      ?.bins.map((b) => (
-                        <span
-                          key={b.id}
-                          className={`inspector-bin-chip ${
-                            b.status === "needs_collection"
-                              ? "red"
-                              : Number(b.battery_percent ?? 100) < 15
-                              ? "orange"
-                              : "green"
-                          }`}
-                        >
-                          {b.bin_code || b.bin_id || `BIN-${b.id}`}: Fill{" "}
-                          {b.fill_percent ?? 0}% · Bat {b.battery_percent ?? 0}%
-                        </span>
-                      ))
-                  ) : (
-                    <span>No bins registered in this block.</span>
-                  )}
-                </div>
-                <button type="button" onClick={() => setFocusedBlock(null)}>
-                  Close
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right: Live Collector / Pickup Worker Tracking (F4) */}
+        {/* Left (Larger): Live Collector Tracking */}
         <div className="ops-panel workers-panel">
           <div className="ops-panel-header">
             <div>
               <h3>Live Collector Tracking</h3>
-              <p>Pickup worker assignment & route progress</p>
+              <p>Real-time area map covering all bins & collector positions</p>
             </div>
-            <span className="live-indicator">
-              <i className="fa-solid fa-satellite-dish"></i> TRACKING
-            </span>
+
+            <div className="collector-view-toggle">
+              <button
+                type="button"
+                className={collectorViewMode === "map" ? "active" : ""}
+                onClick={() => setCollectorViewMode("map")}
+              >
+                <i className="fa-solid fa-map"></i> Map View
+              </button>
+              <button
+                type="button"
+                className={collectorViewMode === "list" ? "active" : ""}
+                onClick={() => setCollectorViewMode("list")}
+              >
+                <i className="fa-solid fa-list"></i> List View
+              </button>
+            </div>
           </div>
 
-          {workers.length > 0 ? (
-            <div className="worker-cards-list">
-              {workers.map((worker) => (
-                <div className="worker-card" key={worker.id}>
-                  <div className="worker-card-top">
-                    <div className="worker-identity">
+          {collectorViewMode === "map" ? (
+            <div className="real-map-wrapper">
+              <div className="osm-map-frame">
+                <iframe
+                  title="Live Collector & Bin Area Map"
+                  src={osmEmbedUrl}
+                  className="osm-dark-iframe"
+                  loading="lazy"
+                />
+
+                <div className="map-pins-overlay">
+                  {/* Central Depot Marker */}
+                  <div
+                    className="geo-pin depot-pin"
+                    style={latLngToPercent(DEPOT_COORD.lat, DEPOT_COORD.lng)}
+                    title={`Central Depot (${DEPOT_COORD.lat}, ${DEPOT_COORD.lng})`}
+                  >
+                    <i className="fa-solid fa-warehouse"></i>
+                    <span>Depot</span>
+                  </div>
+
+                  {/* All Block Bin Pins */}
+                  {allMapBlockPins.map((pin) => {
+                    const hasOverflow = pin.bins.some(
+                      (b) => b.status === "needs_collection"
+                    );
+                    const hasFault = pin.bins.some((b) => b.status === "fault");
+                    const hasLowBat = pin.bins.some(
+                      (b) => Number(b.battery_percent ?? 100) < 15
+                    );
+                    const pinClass = hasOverflow
+                      ? "red"
+                      : hasFault || hasLowBat
+                      ? "orange"
+                      : "green";
+
+                    return (
                       <div
-                        className="worker-avatar"
-                        style={{
-                          borderColor: worker.color,
-                          color: worker.color
+                        key={pin.block}
+                        className={`geo-pin bin-pin ${pinClass}`}
+                        style={latLngToPercent(pin.lat, pin.lng)}
+                        title={`${pin.block}: ${pin.bins
+                          .map((b) => `${b.bin_code} (${b.fill_percent}%)`)
+                          .join(", ")}`}
+                        onClick={() => {
+                          if (pin.bins[0]) handleOpenBinDetails(pin.bins[0]);
                         }}
                       >
-                        <i className="fa-solid fa-truck"></i>
+                        <span className="geo-pin-dot"></span>
+                        <span className="geo-pin-label">{pin.block}</span>
                       </div>
-                      <div>
-                        <h4>{worker.name}</h4>
-                        <span>{worker.assignedRoute}</span>
-                      </div>
-                    </div>
-                    <span className="worker-status-pill on-route">On Route</span>
-                  </div>
+                    );
+                  })}
 
-                  <div className="worker-progress-section">
-                    <div className="worker-progress-labels">
-                      <span>Route Progress</span>
-                      <strong>{worker.progress}%</strong>
-                    </div>
-                    <div className="worker-progress-track">
+                  {/* Live Collector Markers */}
+                  {workers.map((worker) => {
+                    const isHighlighted = highlightedWorkerId === worker.id;
+                    return (
                       <div
-                        className="worker-progress-fill"
+                        key={worker.id}
+                        className={`geo-pin collector-pin ${
+                          isHighlighted ? "highlighted" : ""
+                        }`}
                         style={{
-                          width: `${worker.progress}%`,
-                          backgroundColor: worker.color
+                          ...latLngToPercent(worker.lat, worker.lng),
+                          borderColor: worker.color
                         }}
-                      ></div>
-                    </div>
-                  </div>
-
-                  <div className="worker-card-footer">
-                    <span>
-                      <i className="fa-solid fa-location-dot"></i> Location:{" "}
-                      <strong>{worker.currentBlock}</strong>
-                    </span>
-                    <span>
-                      Next Stop: <strong>{worker.nextStop}</strong>
-                    </span>
-                  </div>
+                        title={`${worker.name} — At ${worker.currentBlock} (Next: ${worker.nextStop})`}
+                      >
+                        <i
+                          className="fa-solid fa-truck-fast"
+                          style={{ color: worker.color }}
+                        ></i>
+                        <span>{worker.name}</span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+
+                <div className="geo-map-legend">
+                  <span>
+                    <i className="legend-dot-sm cyan"></i> Collector
+                  </span>
+                  <span>
+                    <i className="legend-dot-sm red"></i> Overflow
+                  </span>
+                  <span>
+                    <i className="legend-dot-sm orange"></i> Fault / Low Bat
+                  </span>
+                  <span>
+                    <i className="legend-dot-sm green"></i> OK
+                  </span>
+                </div>
+              </div>
+
+              <div className="map-collector-strip">
+                {workers.length > 0 ? (
+                  workers.map((w) => (
+                    <div
+                      key={w.id}
+                      className={`mini-collector-chip ${
+                        highlightedWorkerId === w.id ? "active" : ""
+                      }`}
+                      onClick={() => setHighlightedWorkerId(w.id)}
+                    >
+                      <span
+                        className="chip-dot"
+                        style={{ backgroundColor: w.color }}
+                      ></span>
+                      <strong>{w.name}</strong>
+                      <span>
+                        @ {w.currentBlock} → {w.nextStop} ({w.progress}%)
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <span className="empty-strip-text">
+                    No active collectors. Assign a route below to track live.
+                  </span>
+                )}
+              </div>
             </div>
           ) : (
-            <p className="empty-state-text">
-              No active collectors tracked. Assign a route below to begin tracking.
-            </p>
+            <div className="worker-cards-list">
+              {workers.length > 0 ? (
+                workers.map((worker) => (
+                  <div className="worker-card" key={worker.id}>
+                    <div className="worker-card-top">
+                      <div className="worker-identity">
+                        <div
+                          className="worker-avatar"
+                          style={{
+                            borderColor: worker.color,
+                            color: worker.color
+                          }}
+                        >
+                          <i className="fa-solid fa-truck"></i>
+                        </div>
+                        <div>
+                          <h4>{worker.name}</h4>
+                          <span>{worker.assignedRoute}</span>
+                        </div>
+                      </div>
+                      <span className="worker-status-pill on-route">On Route</span>
+                    </div>
+
+                    <div className="worker-progress-section">
+                      <div className="worker-progress-labels">
+                        <span>Route Progress</span>
+                        <strong>{worker.progress}%</strong>
+                      </div>
+                      <div className="worker-progress-track">
+                        <div
+                          className="worker-progress-fill"
+                          style={{
+                            width: `${worker.progress}%`,
+                            backgroundColor: worker.color
+                          }}
+                        ></div>
+                      </div>
+                    </div>
+
+                    <div className="worker-card-footer">
+                      <span>
+                        <i className="fa-solid fa-location-dot"></i> Location:{" "}
+                        <strong>{worker.currentBlock}</strong>
+                      </span>
+                      <span>
+                        Next: <strong>{worker.nextStop}</strong>
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="view-live-loc-btn"
+                      onClick={() => handleViewLiveLocation(worker)}
+                    >
+                      <i className="fa-solid fa-location-crosshairs"></i> View Live Location
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <p className="empty-state-text">
+                  No active collectors tracked. Assign a route below to begin tracking.
+                </p>
+              )}
+            </div>
           )}
+        </div>
+
+        {/* Right (Compact): Bin Information Directory */}
+        <div className="ops-panel bin-directory-panel">
+          <div className="ops-panel-header">
+            <div>
+              <h3>Bin Information Directory</h3>
+              <p>Search, filter, and inspect bin telemetry & history</p>
+            </div>
+            <span className="count-tag">{filteredBins.length} Bins</span>
+          </div>
+
+          <div className="dir-filter-area">
+            <div className="dir-search-box">
+              <i className="fa-solid fa-magnifying-glass"></i>
+              <input
+                type="text"
+                placeholder="Search Bin ID..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+
+            <div className="dir-filter-select">
+              <i className="fa-solid fa-location-dot"></i>
+              <select
+                value={selectedBlock}
+                onChange={(e) => setSelectedBlock(e.target.value)}
+              >
+                <option value="all">All Blocks</option>
+                {blocks.map((block) => (
+                  <option value={block} key={block}>
+                    {block}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="dir-filter-select">
+              <i className="fa-solid fa-filter"></i>
+              <select
+                value={selectedStatus}
+                onChange={(e) => setSelectedStatus(e.target.value)}
+              >
+                <option value="all">All Status</option>
+                <option value="ok">OK</option>
+                <option value="needs_collection">Needs Collection</option>
+                <option value="fault">Fault</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              className="dir-reset-btn"
+              onClick={() => {
+                setSearchTerm("");
+                setSelectedBlock("all");
+                setSelectedStatus("all");
+              }}
+            >
+              <i className="fa-solid fa-rotate-left"></i> Reset
+            </button>
+          </div>
+
+          <div className="ops-table-wrapper dir-table-scroll">
+            <table className="ops-table">
+              <thead>
+                <tr>
+                  <th>Bin ID</th>
+                  <th>Block</th>
+                  <th>Fill</th>
+                  <th>Battery</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredBins.length > 0 ? (
+                  filteredBins.map((bin, index) => {
+                    const fill = Number(bin.fill_percent || 0);
+                    const battery = Number(bin.battery_percent || 0);
+
+                    return (
+                      <tr key={bin.id ?? index}>
+                        <td className="cyan-id">
+                          {bin.bin_code || bin.bin_id || `Bin ${index + 1}`}
+                        </td>
+                        <td>{bin.block_name || bin.block || bin.location || "-"}</td>
+                        <td>
+                          <strong>{fill}%</strong>
+                        </td>
+                        <td>
+                          <div className="dir-battery-cell">
+                            <i
+                              className={`fa-solid ${
+                                battery < 15
+                                  ? "fa-battery-quarter battery-low"
+                                  : "fa-battery-full battery-normal"
+                              }`}
+                            ></i>
+                            <span>{battery}%</span>
+                          </div>
+                        </td>
+                        <td>
+                          <span className={`dir-status-badge ${bin.status || "unknown"}`}>
+                            <span className="dir-status-dot"></span>
+                            {getStatusLabel(bin.status)}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="dir-view-btn"
+                            onClick={() => handleOpenBinDetails(bin)}
+                          >
+                            Details <i className="fa-solid fa-arrow-right"></i>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                ) : (
+                  <tr>
+                    <td colSpan="6" className="empty-table-cell">
+                      {loading
+                        ? "Loading bins..."
+                        : "No bins found matching your search."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 
-      {/* Middle Row: Recommended Route + Assign (F3) & Collection List Grouped by Block (Spec #3 & #4) */}
+      {/* Middle Row: Recommended Route + Assign & Collection List Grouped by Block */}
       <section className="route-and-list-grid">
-        {/* 4. Recommended Collection Route & Assignment */}
+        {/* Recommended Collection Route & Assignment */}
         <div className="ops-panel">
           <div className="ops-panel-header">
             <div>
@@ -947,7 +1131,6 @@ function AlertsCollection() {
             <i className="fa-solid fa-map-location-dot panel-accent-icon"></i>
           </div>
 
-          {/* Route Assignment Bar (F3) */}
           <form className="route-assign-bar" onSubmit={handleAssignRoute}>
             <input
               type="text"
@@ -977,7 +1160,7 @@ function AlertsCollection() {
                 <div className="stop-badge depot">HQ</div>
                 <div className="stop-details">
                   <h4>Start: Central Depot</h4>
-                  <span>Starting point for route planning</span>
+                  <span>3.0738, 101.6065</span>
                 </div>
               </div>
 
@@ -1010,7 +1193,7 @@ function AlertsCollection() {
           )}
         </div>
 
-        {/* 3. Collection List Grouped by Block */}
+        {/* Collection List Grouped by Block */}
         <div className="ops-panel">
           <div className="ops-panel-header">
             <div>
@@ -1064,9 +1247,9 @@ function AlertsCollection() {
         </div>
       </section>
 
-      {/* Bottom Row: Active Alerts Table (Spec #2) + Pickup Confirmation & History (Spec #5 & #6) */}
+      {/* Bottom Row: Active Alerts Table + Pickup Confirmation & History */}
       <section className="alerts-bottom-grid">
-        {/* 2. Active Alerts Table */}
+        {/* Active Alerts Table */}
         <div className="ops-panel">
           <div className="ops-panel-header">
             <div>
@@ -1096,7 +1279,7 @@ function AlertsCollection() {
                     const isOverflow = label === "Overflow";
                     return (
                       <tr key={alert.id ?? idx}>
-                        <td className="cyan-id">{getAlertBinLabel(alert)}</td>
+                        <td className="cyan-id">{resolveBinCode(alert)}</td>
                         <td>
                           <span
                             className={`alert-type-pill ${
@@ -1114,13 +1297,9 @@ function AlertsCollection() {
                           </span>
                         </td>
                         <td>
-                          <strong>{alert.reading_value ?? "-"}</strong>
+                          <strong>{resolveAlertReading(alert)}</strong>
                         </td>
-                        <td>
-                          {alert.created_at
-                            ? new Date(alert.created_at).toLocaleString()
-                            : alert.time || "-"}
-                        </td>
+                        <td>{alert.created_at || alert.time || "-"}</td>
                         <td>
                           <span className="open-status-pill">
                             <span className="pulse-dot"></span> Open
@@ -1141,7 +1320,7 @@ function AlertsCollection() {
           </div>
         </div>
 
-        {/* 5. Collection Confirmation & 6. Collection History */}
+        {/* Collection Confirmation & Collection History */}
         <div className="ops-panel">
           <div className="ops-panel-header">
             <div>
@@ -1165,7 +1344,8 @@ function AlertsCollection() {
                     pendingBins.map((b) => (
                       <option key={b.id} value={b.id}>
                         {b.bin_code || b.bin_id || `BIN-${b.id}`} —{" "}
-                        {b.block || b.location} ({b.fill_percent ?? 0}%)
+                        {b.block_name || b.block || b.location} (
+                        {b.fill_percent ?? 0}%)
                       </option>
                     ))
                   ) : (
@@ -1217,7 +1397,7 @@ function AlertsCollection() {
                 {history.length > 0 ? (
                   history.map((item, idx) => (
                     <tr key={item.id ?? idx}>
-                      <td className="cyan-id">{item.bin_code}</td>
+                      <td className="cyan-id">{resolveBinCode(item)}</td>
                       <td>{item.driver_name}</td>
                       <td>{item.collected_at}</td>
                     </tr>
@@ -1234,6 +1414,154 @@ function AlertsCollection() {
           </div>
         </div>
       </section>
+
+      {/* Bin Details & History Modal (Telemetry, Sensor Readings, Collections & Location Changes) */}
+      {selectedBinDetail && (
+        <div
+          className="bin-modal-backdrop"
+          onClick={() => setSelectedBinDetail(null)}
+        >
+          <div
+            className="bin-modal-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bin-modal-header">
+              <div>
+                <h3>
+                  Bin Details —{" "}
+                  <span className="cyan-id">
+                    {selectedBinDetail.bin_code ||
+                      selectedBinDetail.bin_id ||
+                      `BIN-${selectedBinDetail.id}`}
+                  </span>
+                </h3>
+                <p>
+                  {selectedBinDetail.block_name ||
+                    selectedBinDetail.block ||
+                    selectedBinDetail.location}{" "}
+                  · Sensor {selectedBinDetail.sensor_id || "N/A"}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setSelectedBinDetail(null)}
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Current Telemetry Summary */}
+            <div className="modal-stats-row">
+              <div className="modal-stat-box">
+                <span>Fill Percentage</span>
+                <strong>{selectedBinDetail.fill_percent ?? 0}%</strong>
+              </div>
+              <div className="modal-stat-box">
+                <span>Battery Level</span>
+                <strong>{selectedBinDetail.battery_percent ?? 0}%</strong>
+              </div>
+              <div className="modal-stat-box">
+                <span>Current Status</span>
+                <strong>{getStatusLabel(selectedBinDetail.status)}</strong>
+              </div>
+              <div className="modal-stat-box">
+                <span>GPS Coordinates</span>
+                <strong>
+                  {Number(selectedBinDetail.latitude ?? DEPOT_COORD.lat).toFixed(4)},{" "}
+                  {Number(selectedBinDetail.longitude ?? DEPOT_COORD.lng).toFixed(4)}
+                </strong>
+              </div>
+            </div>
+
+            {/* Location & Relocation History */}
+            <div className="modal-section">
+              <h4>
+                <i className="fa-solid fa-location-dot"></i> Location & Deployment History
+              </h4>
+              <div className="location-history-list">
+                {selectedBinLocationHistory.map((loc) => (
+                  <div className="location-history-item" key={loc.id}>
+                    <div>
+                      <strong>{loc.event}</strong>
+                      <p>{loc.location}</p>
+                    </div>
+                    <span className={`loc-badge ${loc.isCurrent ? "current" : ""}`}>
+                      {loc.timestamp}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Recent Sensor Readings History */}
+            <div className="modal-section">
+              <h4>
+                <i className="fa-solid fa-wave-square"></i> Recent Sensor Readings
+              </h4>
+              {detailLoading ? (
+                <p className="empty-state-text">Loading sensor readings...</p>
+              ) : detailReadings.length > 0 ? (
+                <table className="ops-table">
+                  <thead>
+                    <tr>
+                      <th>Recorded At</th>
+                      <th>Distance (cm)</th>
+                      <th>Fill %</th>
+                      <th>Battery %</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detailReadings.map((r, i) => (
+                      <tr key={r.id ?? i}>
+                        <td>{r.recorded_at}</td>
+                        <td>{r.distance_cm} cm</td>
+                        <td>{r.fill_percent}%</td>
+                        <td>{r.battery_percent}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="empty-state-text">
+                  No historical sensor readings recorded for this bin.
+                </p>
+              )}
+            </div>
+
+            {/* Past Collection History for This Bin */}
+            <div className="modal-section">
+              <h4>
+                <i className="fa-solid fa-truck-ramp-box"></i> Bin Collection History
+              </h4>
+              {selectedBinCollections.length > 0 ? (
+                <table className="ops-table">
+                  <thead>
+                    <tr>
+                      <th>Collector / Driver</th>
+                      <th>Fill Before Pickup</th>
+                      <th>Collected At</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedBinCollections.map((c, i) => (
+                      <tr key={c.id ?? i}>
+                        <td>{c.driver_name}</td>
+                        <td>{c.fill_before ? `${c.fill_before}%` : "-"}</td>
+                        <td>{c.collected_at}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <p className="empty-state-text">
+                  No past pickups logged for this bin yet.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
