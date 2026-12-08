@@ -2,6 +2,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 20px;
 
   background-color: #0E2238;
   padding: 16px 30px;
@@ -11,6 +12,7 @@
   box-sizing: border-box;
 }
 
+/* Logo / System Name */
 .navbar-brand {
   display: flex;
   align-items: center;
@@ -26,6 +28,7 @@
   font-size: 26px;
 }
 
+/* Navigation Links */
 .nav-links {
   display: flex;
   align-items: center;
@@ -54,20 +57,59 @@
   font-weight: 600;
 }
 
+/* Account and Logout Container */
+.navbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  flex-shrink: 0;
+}
+
+/* Account Link */
 .account-link {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   text-decoration: none;
   color: #E6F1FF;
   font-size: 14px;
   white-space: nowrap;
+  transition: 0.2s;
 }
 
 .account-link:hover {
   color: #22D3EE;
 }
 
+/* Logout Button */
+.logout-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+
+  padding: 10px 15px;
+  background: rgba(255, 107, 107, 0.10);
+  border: 1px solid rgba(255, 107, 107, 0.3);
+  border-radius: 8px;
+
+  color: #FF6B6B;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+
+  cursor: pointer;
+  transition: all 0.3s ease;
+}
+
+.logout-button:hover {
+  background: rgba(255, 107, 107, 0.18);
+  border-color: #FF6B6B;
+}
+
+/* Responsive */
 @media (max-width: 900px) {
   .navbar {
     flex-wrap: wrap;
@@ -79,5 +121,23 @@
     width: 100%;
     overflow-x: auto;
     padding-bottom: 5px;
+  }
+
+  .navbar-actions {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 550px) {
+  .navbar {
+    padding: 14px 18px;
+  }
+
+  .navbar-actions {
+    gap: 12px;
+  }
+
+  .logout-button {
+    padding: 9px 11px;
   }
 }
