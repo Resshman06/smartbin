@@ -15,7 +15,7 @@ function Navbar() {
 
       {/* Logo / System Name */}
       <div className="navbar-brand">
-        <span className="brand-icon">♻</span>
+        <span className="brand-icon"><i className="fas fa-recycle"></i></span>
         <span>SmartBin</span>
       </div>
 
