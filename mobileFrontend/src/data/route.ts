@@ -17,24 +17,10 @@ export type RoutePlan = {
   stops: RouteStop[];
 };
 
-// Sample route. Replace with the real API once the backend endpoints are ready.
-// The coordinates here are made up, only for testing.
-export const mockRoute: RoutePlan = {
-  totalDistanceKm: 3.4,
-  stops: [
-    {
-      order: 1,
-      block: 'Block B',
-      lat: 3.1412,
-      lng: 101.6865,
-      bins: [{ id: '1', name: 'Block B - Bin 1', fill: 92 }],
-    },
-    {
-      order: 2,
-      block: 'Block A',
-      lat: 3.145,
-      lng: 101.692,
-      bins: [{ id: '2', name: 'Block A - Bin 1', fill: 85 }],
-    },
-  ],
+// A stop (or part of it) the driver removed from the route, with the reason
+export type RemovedStop = {
+  block: string;
+  bins: string[];
+  reason: string;
+  at: string; // ISO time
 };
